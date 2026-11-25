@@ -1,0 +1,9 @@
+# OS / editor junk only. `node_modules/` is committed on purpose: it holds the
+# two vendored upstream packages (@deepseek-ai/schemastery and
+# @deepseek-ai/cosmokit, MIT, LICENSE files included) this plugin imports at
+# runtime. A `link:`-installed package cannot reach the Harness runtime's own
+# node_modules, so the copies have to travel with the package.
+Thumbs.db
+desktop.ini
+.DS_Store
+*.log

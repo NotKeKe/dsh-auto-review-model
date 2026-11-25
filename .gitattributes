@@ -1,0 +1,3 @@
+# Keep the checkout byte-comparable across machines: the .mjs/.js sources and
+# the vendored upstream packages are all LF upstream.
+* text=auto eol=lf

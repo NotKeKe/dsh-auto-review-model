@@ -1,0 +1,28 @@
+{
+  "name": "@local/dsh-auto-review-model",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Choose the provider and model that dsh-experimental-auto-review uses as its per-call reviewer, from a Plugins-page form or the /review-model command.",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "meta": {
+    "title": "Auto review model",
+    "description": "讓 Auto review 的審查模型可設定：外掛頁的表單或 /review-model 指令都能改；未設定時維持跟隨 session 模型。"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
+    }
+  }
+}
