@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-auto-review-model",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "type": "module",
   "description": "Choose the provider and model that dsh-experimental-auto-review uses as its per-call reviewer, from a Plugins-page form or the /review-model command.",

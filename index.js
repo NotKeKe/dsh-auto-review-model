@@ -16,21 +16,28 @@
  *   session's model instead.
  *
  * WHAT
- *   Listen on the `llm/stream` waterfall, recognise the reviewer request by its
- *   shipped shape, and re-dispatch it through `ctx.llm.stream` with a configured
- *   route. Everything else — including every mneme / title / compaction
- *   auxiliary call, which also carries no `sessionId` — passes through untouched.
+ *   Listen on the `llm/stream` waterfall, recognise the reviewer request, and
+ *   re-dispatch it through `ctx.llm.stream` with a configured route. Everything
+ *   else — including every mneme / title / compaction auxiliary call — passes
+ *   through untouched.
  *
- *   Recognition is deliberately narrow. The reviewer request is the only call
- *   that combines all of:
- *     - no `sessionId` (the reviewer is a hand-built call, not an agent step),
- *     - no `purpose` (not compaction, not session title),
- *     - a `system` string that starts with the shipped `REVIEW_POLICY` banner,
- *     - a first user text block that starts with `ENVIRONMENT`, the first of the
- *       reviewer's four JSON sections.
- *   If a future release renames the policy banner, this bundle stops rewriting
- *   and auto review silently falls back to the session model — the same
- *   behaviour as an uninstalled bundle, never a broken review.
+ *   Recognition has two tiers, and the order matters:
+ *     1. Shipped 0.2.2+ stamps the call with `purpose: 'auto-review'` (and, since
+ *        that release, also a `sessionId`). That marker is the primary test.
+ *     2. Older builds passed neither field, so their hand-built reviewer request
+ *        is recognised by shape: no `sessionId`, no `purpose`, a `system` string
+ *        that starts with the shipped `REVIEW_POLICY` banner, and a first user
+ *        text block that starts with `ENVIRONMENT`.
+ *   The 0.2.2 release added `purpose`/`sessionId`, which made the shape-only test
+ *   stop matching; that regression is why tier 1 exists. If a future release
+ *   renames the marker and the banner, this bundle stops rewriting and auto
+ *   review silently falls back to the session model — the same behaviour as an
+ *   uninstalled bundle, never a broken review.
+ *
+ *   `/review-model` also reports how many reviews this activation actually
+ *   rerouted, and where the last one went: the only in-process proof that the
+ *   interception fires, since neither the settings form nor the provider
+ *   dashboard can tell a rerouted review from a session step.
  *
  * CONFIG
  *   provider        provider for the reviewer; empty means "the session's own".
@@ -191,13 +198,23 @@ export function currentRoute(config) {
 	return resolveRoute(plain);
 }
 
+/** The `purpose` the reviewer stamps on its own request since DSH 0.2.2 (`classifyRisk`). */
+const REVIEW_PURPOSE = 'auto-review';
+
 /**
  * Whether one `llm/stream` payload is the auto-review reviewer request.
+ *
+ * Shipped 0.2.2+ marks the call explicitly with `purpose: 'auto-review'` (and
+ * also carries a `sessionId`), so the marker is the primary test. Older builds
+ * passed neither field, so their hand-built reviewer request is recognised by
+ * shape instead. The shape test is last and deliberately narrow: "no sessionId"
+ * alone is not enough, because mneme and other auxiliary calls look the same.
  * @param options - the `GenerateOptions` the waterfall received.
- * @returns `true` only for the shipped reviewer shape.
+ * @returns `true` only for a reviewer request.
  */
 export function isReviewCall(options) {
 	if (options === null || typeof options !== 'object') return false;
+	if (options.purpose === REVIEW_PURPOSE) return true;
 	if (options.sessionId !== undefined || options.purpose !== undefined) return false;
 	if (typeof options.system !== 'string' || !options.system.startsWith(REVIEW_SYSTEM_PREFIX)) return false;
 	const message = Array.isArray(options.messages) ? options.messages[0] : undefined;
@@ -335,19 +352,39 @@ async function clearRoute(ctx, agent) {
 	return { kind: 'success', text: 'Auto review 回復跟隨 session 模型。' };
 }
 
+/**
+ * Describe what this activation has actually rerouted.
+ * @param stats - the in-process reward counter.
+ * @returns one line the status command can append.
+ */
+function statsLine(stats) {
+	if (stats.rewrites === 0) {
+		return '本次載入以來：還沒有攔到任何 reviewer 請求。若你已經在 Auto review 模式下用過工具，代表辨識沒命中——先確認版本（0.2.2+ 以 purpose="auto-review" 辨識）並考慮重啟 DSH。';
+	}
+	const at = stats.at instanceof Date
+		? stats.at.toLocaleTimeString('zh-TW', { hour12: false })
+		: String(stats.at ?? '');
+	return `本次載入以來：已改寫 ${stats.rewrites} 次審查請求；最後一次 ${at} → ${stats.provider ?? '?'}/${stats.model ?? '?'}`;
+}
+
 /** Dispatch one `/review-model` invocation. */
-async function runReviewModel(ctx, invocation, probe) {
+async function runReviewModel(ctx, invocation, deps) {
 	const tokens = invocation.rawInput.trim().split(/\s+/).filter((token) => token.length > 0);
 	const entry = configEntry(ctx);
 	const config = entry?.options.config ?? {};
-	if (tokens.length === 0) return { kind: 'success', text: describeRoute(config, sessionRoute(invocation.agent)) };
+	if (tokens.length === 0) {
+		return {
+			kind: 'success',
+			text: [describeRoute(config, sessionRoute(invocation.agent)), statsLine(deps.stats)].join('\n')
+		};
+	}
 	const [first, ...rest] = tokens;
 	const second = rest[0];
 	if (first === 'list') return second === undefined ? listProviders(ctx) : listModels(ctx, second);
 	if (first === 'test') {
 		const target = probeTarget(ctx, invocation, rest);
 		if (target.error !== undefined) return { kind: 'error', text: target.error };
-		const report = await probe(target.request);
+		const report = await deps.probe(target.request);
 		return { kind: report.ok ? 'success' : 'error', text: report.text };
 	}
 	if (first === 'off' || first === 'clear' || first === 'reset' || first === 'none') {
@@ -574,12 +611,12 @@ function probeTarget(ctx, invocation, rest) {
 }
 
 /** Register `/review-model` against the profile's command surface. */
-function registerCommand(ctx, probe) {
+function registerCommand(ctx, deps) {
 	ctx.commands.register({
 		name: 'review-model',
 		description: 'Show, set, or test the provider and model Auto review uses',
 		input: { hint: '[<provider> <model> | <model> | list [provider] | test [provider] [model] | off]' },
-		handler: (invocation) => runReviewModel(ctx, invocation, probe)
+		handler: (invocation) => runReviewModel(ctx, invocation, deps)
 	});
 }
 
@@ -595,6 +632,12 @@ export function apply(ctx, config) {
 	let passes = 0;
 	/** Set only while a `/review-model test` call dispatches, so the probe keeps its own route. */
 	let probing = false;
+	/**
+	 * What this activation has actually rerouted. The settings form and the status
+	 * line can only show what is *configured*; this is the only in-process proof
+	 * that the interception fires on real reviews and where they went.
+	 */
+	const stats = { rewrites: 0, provider: undefined, model: undefined, at: undefined };
 	/** Read the live route; a malformed snapshot falls back to the session model. */
 	const readRoute = () => {
 		try {
@@ -606,8 +649,13 @@ export function apply(ctx, config) {
 	};
 	ctx.on('llm/stream', (options, next) => {
 		if (passes > 0 || probing) return next();
+		if (!isReviewCall(options)) return next();
 		const route = readRoute();
-		if (route === undefined || !isReviewCall(options)) return next();
+		if (route === undefined) return next();
+		stats.rewrites += 1;
+		stats.provider = route.provider ?? options.provider;
+		stats.model = route.model ?? options.model;
+		stats.at = new Date();
 		passes += 1;
 		try {
 			return ctx.llm.stream(reroute(options, route));
@@ -634,6 +682,6 @@ export function apply(ctx, config) {
 				probing = false;
 			}
 		});
-		registerCommand(commandCtx, probe);
+		registerCommand(commandCtx, { probe, stats });
 	});
 }

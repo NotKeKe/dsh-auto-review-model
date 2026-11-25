@@ -37,6 +37,28 @@ function agentOptions() {
 	};
 }
 
+/**
+ * The reviewer request as shipped 0.2.2+ builds it: an explicit
+ * `purpose: 'auto-review'`, the owning session id, and one JSON message per
+ * retained history entry (the first still starts with ENVIRONMENT).
+ */
+function reviewOptionsSince022(extra = {}) {
+	return Object.freeze({
+		provider: 'primary',
+		model: 'session-model',
+		system: SYSTEM,
+		messages: [
+			{ role: 'user', content: [{ type: 'text', text: USER_TEXT }] },
+			{ role: 'user', content: [{ type: 'text', text: '{"kind":"history","content":"an earlier message"}' }] }
+		],
+		temperature: 0,
+		sessionId: 'session-1',
+		purpose: 'auto-review',
+		signal: AbortSignal.abort(),
+		...extra
+	});
+}
+
 /** Another hand-built auxiliary call (mneme dream, extractor, ...). */
 function auxOptions() {
 	return {
@@ -174,11 +196,18 @@ function volatileOf(value) {
 	assert.equal(currentRoute(config), undefined, 'clearing the reference returns to the session model');
 }
 
-assert.equal(isReviewCall(reviewOptions()), true, 'the shipped reviewer request is recognised');
+assert.equal(isReviewCall(reviewOptions()), true, 'the legacy shipped reviewer request is recognised');
+assert.equal(isReviewCall(reviewOptionsSince022()), true, 'the 0.2.2 reviewer (purpose + sessionId) is recognised');
+assert.equal(
+	isReviewCall(reviewOptionsSince022({ sessionId: undefined, messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }] })),
+	true,
+	'the purpose marker alone identifies the reviewer, whatever the payload looks like'
+);
 assert.equal(isReviewCall(agentOptions()), false, 'a session step is not a review');
 assert.equal(isReviewCall(auxOptions()), false, 'another auxiliary call is not a review');
-assert.equal(isReviewCall(reviewOptions({ sessionId: 'session-1' })), false, 'a session-scoped call is not a review');
+assert.equal(isReviewCall(reviewOptions({ sessionId: 'session-1' })), false, 'a session-scoped call without the marker is not a review');
 assert.equal(isReviewCall(reviewOptions({ purpose: 'compaction' })), false, 'a compaction call is not a review');
+assert.equal(isReviewCall(reviewOptionsSince022({ purpose: 'session-title' })), false, 'a title call is not a review');
 assert.equal(isReviewCall(reviewOptions({ system: 'REVIEW' })), false, 'a near-miss banner is not a review');
 assert.equal(
 	isReviewCall(reviewOptions({ messages: [{ role: 'user', content: [{ type: 'text', text: 'PENDING_ACTION' }] }] })),
@@ -245,6 +274,33 @@ assert.equal(reroute(reviewOptions(), {}).provider, 'primary', 'an empty route c
 	await drain(ctx.llm.stream(reviewOptions()));
 	await drain(ctx.llm.stream(reviewOptions()));
 	assert.equal(adapterCalls.length, 2, 'the guard resets between calls');
+}
+
+{
+	// The shape 0.2.2 ships is the one that regressed: it carries a sessionId and
+	// the `auto-review` purpose, so a shape-only matcher silently stopped matching
+	// and every review kept running on the session model.
+	const { ctx, config, adapterCalls } = harness({ provider: 'cheap', model: 'tiny' });
+	apply(ctx, config);
+	await drain(ctx.llm.stream(reviewOptionsSince022()));
+	assert.equal(adapterCalls.length, 1, 'the 0.2.2 reviewer is rerouted exactly once');
+	assert.equal(adapterCalls[0].provider, 'cheap', 'the 0.2.2 reviewer takes the configured provider');
+	assert.equal(adapterCalls[0].model, 'tiny', 'the 0.2.2 reviewer takes the configured model');
+	assert.equal(adapterCalls[0].purpose, 'auto-review', 'the purpose marker survives the rewrite');
+	assert.equal(adapterCalls[0].sessionId, 'session-1', 'the session id survives the rewrite');
+	assert.equal(adapterCalls[0].messages.length, 2, 'every review message survives the rewrite');
+}
+
+{
+	// What the status command reports comes from the listener, not from config.
+	const h = harness({ provider: 'cheap', model: 'tiny' });
+	apply(h.ctx, h.config);
+	assert.match((await commandOf(h).handler(invoke(''))).text, /還沒有攔到任何 reviewer 請求/, 'a fresh activation reports no rewrites');
+	await drain(h.ctx.llm.stream(reviewOptionsSince022()));
+	await drain(h.ctx.llm.stream(reviewOptions()));
+	const status = await commandOf(h).handler(invoke(''));
+	assert.match(status.text, /已改寫 2 次審查請求/, 'every rerouted review is counted');
+	assert.match(status.text, /cheap\/tiny/, 'the status names the model that actually ran the review');
 }
 
 // --- `/review-model` --------------------------------------------------------

@@ -85,25 +85,45 @@ provider 與 model 直接取自 `session.requestHeader().config`，套件本身�
 
 本 bundle 掛在 `llm/stream` waterfall 上，**只**攔截 reviewer 那一次請求，改寫 provider/model 後重新送進 `ctx.llm.stream`。其餘請求（agent 主請求、mneme 摘要、session title、compaction、subagent……）完全不受影響。
 
-辨識條件同時成立才算 reviewer 請求——刻意收窄，因為「沒有 sessionId」單獨不足以辨識（mneme 等輔助呼叫同樣沒有）：
+辨識分兩層，**順序很重要**：
 
-| 條件 | 值 |
-| --- | --- |
-| `sessionId` | 不存在（reviewer 是手組呼叫，不是 agent 步驟） |
-| `purpose` | 不存在（不是 compaction / session-title） |
-| `system` | 以 `REVIEW_POLICY` 開頭（套件固定的 policy 首行） |
-| 第一個 user text block | 以 `ENVIRONMENT` 開頭（reviewer 四段輸入的第一段） |
+| 層級 | 條件 | 對應版本 |
+| --- | --- | --- |
+| 1（主要） | `purpose === 'auto-review'` | DSH 0.2.2+（該版由 `classifyRisk` 明確標記） |
+| 2（回退） | 沒有 `sessionId`、沒有 `purpose`、`system` 以 `REVIEW_POLICY` 開頭、第一個 user text block 以 `ENVIRONMENT` 開頭 | 較舊版本（reviewer 是手組呼叫） |
 
-若上游改掉 policy 首行，本 bundle 會停止改寫、安靜退回「跟隨 session 模型」——不會讓 Auto review 壞掉。
+> **為什麼要兩層**：0.2.2 幫 reviewer 請求加上了 `sessionId` 與 `purpose: "auto-review"`，只靠「沒有 sessionId」的形狀辨識會突然全部失效——實際發生過，症狀是「設定看起來生效、但其實一直用 session 模型審查」。
+
+若上游同時改掉 marker 與 policy 首行，本 bundle 會停止改寫、安靜退回「跟隨 session 模型」——不會讓 Auto review 壞掉。
+
+**只能靠 `sessionId` 不存在來辨識是危險的**，mneme 等輔助呼叫同樣沒有 sessionId；所以回退那層還要求 policy 與輸入首行都相符。
 
 ## 驗證
 
 ```sh
-node verify.mjs          # host：route 規則、辨識、volatile 提交、命令、探針六種回應
+node verify.mjs          # host：route 規則、兩層辨識、0.2.2 形狀改寫、volatile 提交、命令、計數、探針六種回應
 node verify-client.mjs   # client：bundle 註冊、頁面渲染、模型選擇器、檢查設定五種判定
 ```
 
 `verify.mjs` 其中一段直接吃真的 schemastery：`Config` 轉成 `volatileForm` 所需的圖、每個欄位都能 `new z(field.toJSON())` 往返、`updateVolatile()`（Loader 存檔時做的事）之後下一次 review 立刻看到新值。探針那幾段用腳本化的 chunk 串流驗證：正常決策、JSON 被截斷、`max-tokens` 結束、`error` 結束、派送直接拋錯，以及參數過多被拒（且不呼叫模型）。
+
+### 怎麼確認「真的」交給了指定的模型
+
+設定頁與 provider 後台都分不出「reviewer 請求」和「session 請求」，所以本 bundle 自己記帳。在對話框執行：
+
+```text
+/review-model
+```
+
+會多一行，例如：
+
+```text
+本次載入以來：已改寫 12 次審查請求；最後一次 19:58:04 → opencode-go-free/hy4-flash-free
+```
+
+- **有這行且次數在增加** → 攔截確實在真實審查上生效，且寫的就是實際送出的 route。
+- **顯示「還沒有攔到任何 reviewer 請求」** → 辨識沒命中（版本改壞了），或這個 session 不在 Auto review 模式。
+- 免費模型（`*-free`）在 OpenCode 後台通常**不會出現在用量/計費**，所以別用後台有沒有 hy4 來判斷。
 
 實機驗證（2026-11-24，本機 desktop profile）：
 
