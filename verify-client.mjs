@@ -231,6 +231,45 @@ assert.deepEqual(
 	'the catalog is projected with fallback names'
 );
 
+// --- DSH 0.2.3+ moved the catalog to remote.models.catalog() ---------------
+// The old Host answered remote.session.modelCatalog(). Since 0.2.3-alpha.3 the
+// catalog is a deployment-level models namespace served as the Cordis child
+// Service remote.models; the session method is gone (0.3.0-rc.3 confirms).
+// The new service must be read with ctx.get(): putting it in `inject` would
+// park this whole plugin on old DSH builds where it does not exist.
+{
+	const originalGet = ctx.get;
+	const originalSession = ctx.remote.session;
+	const calls = [];
+	const newModel = { id: 'new-model', name: 'New Model' };
+	ctx.get = (name) => (name === 'remote.models'
+		? { catalog: async () => { calls.push('new'); return { ok: true, value: { groups: [{ id: 'new-provider', models: [newModel] }] } }; } }
+		: undefined);
+	// Simulate 0.3.0-rc.3: the session namespace exists, the method does not.
+	ctx.remote.session = {};
+	const newGroups = await injected.loadCatalog();
+	assert.deepEqual(newGroups, [{ id: 'new-provider', name: 'new-provider', models: [{ id: 'new-model', name: 'New Model' }] }],
+		'the 0.2.3+ remote.models.catalog() catalog is projected');
+	assert.deepEqual(calls, ['new'], 'the new namespace is used when the session method is gone');
+
+	// If both exist, the current namespace wins.
+	ctx.remote.session = { modelCatalog: async () => { throw new Error('old catalog must not be called when models.catalog exists'); } };
+	assert.deepEqual(await injected.loadCatalog(), newGroups, 'models.catalog is preferred when both generations are present');
+
+	// No catalog at all: explain both endpoints instead of a TypeError.
+	ctx.remote.session = {};
+	ctx.get = () => undefined;
+	await assert.rejects(injected.loadCatalog(), /neither remote\.models\.catalog\(\) nor remote\.session\.modelCatalog\(\)/,
+		'a deployment exposing neither catalog endpoint reports both names');
+
+	// A client whose ctx has no get() at all (older Cordis) still falls back.
+	ctx.get = undefined;
+	ctx.remote.session = originalSession;
+	assert.deepEqual(await injected.loadCatalog(), groups, 'the old ctx.remote.session.modelCatalog() path still works');
+	ctx.get = originalGet;
+	ctx.remote.session = originalSession;
+}
+
 // --- render the page the way the slot does --------------------------------
 
 const state = injected.hooks.autoReviewModelCard.getSnapshot();

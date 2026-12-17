@@ -25,7 +25,7 @@ provider 與 model 直接取自 `session.requestHeader().config`，套件本身�
 側欄 **插件 → 已安裝 → Auto review model**，頁面裡有：
 
 - `Provider` / `Model` / `推理強度` / `輸出預算（maxTokens）` 四個欄位，留空＝跟隨 session；
-- **快速選擇模型**：從與輸入框同一個 Host 目錄（`ctx.remote.session.modelCatalog()`）列出所有 provider 的模型，點一下只會填入兩個欄位；
+- **快速選擇模型**：從與輸入框同一個 Host 模型目錄（DSH 0.2.3+ 是 `ctx.remote.models.catalog()`，0.2.2 及更早是 `ctx.remote.session.modelCatalog()`；見下方「版本相容」）列出所有 provider 的模型，點一下只會填入兩個欄位；
 - 「跟隨 session」一鍵清空 route；
 - **測試**區塊：`檢查設定` 會把目前的欄位跟模型目錄比對（純前端、不呼叫模型、不花 token），`複製 /review-model test` 把真測試指令放進剪貼簿；
 - 一個 **儲存** 按鈕 —— 只有儲存會寫入。
@@ -98,11 +98,26 @@ provider 與 model 直接取自 `session.requestHeader().config`，套件本身�
 
 **只能靠 `sessionId` 不存在來辨識是危險的**，mneme 等輔助呼叫同樣沒有 sessionId；所以回退那層還要求 policy 與輸入首行都相符。
 
+## 版本相容（DSH 0.2.2 ↔ 0.3.0）
+
+DSH 0.2.3-alpha.3 把模型目錄從 session 搬到部署層級的 `models` Remote namespace（見套件內 `docs/upgrade-guide/v0.2.3-alpha.3/models-remote`）：
+
+| DSH 版本 | 讀哪個 API | 審查請求辨識 |
+| --- | --- | --- |
+| 0.3.0（本機驗證 0.3.0-rc.3） | `ctx.remote.models.catalog()` | `purpose === 'auto-review'` |
+| 0.2.3 – 0.3.x | `ctx.remote.models.catalog()` | `purpose === 'auto-review'` |
+| 0.2.2 | `ctx.remote.session.modelCatalog()` | `purpose === 'auto-review'` |
+| 0.2.2 之前（有 `session.modelCatalog` 的版本） | `ctx.remote.session.modelCatalog()` | 形狀回退 |
+
+瀏覽器端 `loadCatalog` 會**先試新 API、再退回舊 API**：在新版 `remote.session.modelCatalog()` 已經不存在（呼叫會得到「沒有這個方法」），舊版則沒有 `remote.models`。
+
+⚠️ 這裡有一個陷阱：`remote.models` 在新版是 **Cordis 子服務**（`dsh-api-gateway` 的 `$mount` 會把它掛成 `remote.<namespace>`）。不能把它放進 `inject` —— Cordis 會讓整個插件停在「等注入的服務」而不執行 `apply`，於是舊版連設定頁都看不到。因此新版服務用不要求注入的 **`ctx.get('remote.models')`** 取得；舊 API 仍走已注入的 `ctx.remote.session`。`inject` 保持不變（`remote`、`remote.session`），兩代都能完成 `apply`。
+
 ## 驗證
 
 ```sh
 node verify.mjs          # host：route 規則、兩層辨識、0.2.2 形狀改寫、volatile 提交、命令、計數、探針六種回應
-node verify-client.mjs   # client：bundle 註冊、頁面渲染、模型選擇器、檢查設定五種判定
+node verify-client.mjs   # client：bundle 註冊、頁面渲染、模型選擇器、檢查設定五種判定、新舊模型目錄 API 兩代相容
 ```
 
 `verify.mjs` 其中一段直接吃真的 schemastery：`Config` 轉成 `volatileForm` 所需的圖、每個欄位都能 `new z(field.toJSON())` 往返、`updateVolatile()`（Loader 存檔時做的事）之後下一次 review 立刻看到新值。探針那幾段用腳本化的 chunk 串流驗證：正常決策、JSON 被截斷、`max-tokens` 結束、`error` 結束、派送直接拋錯，以及參數過多被拒（且不呼叫模型）。
